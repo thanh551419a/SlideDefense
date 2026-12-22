@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Phòng Luyện Đọc & Thuyết Trình Bảo Vệ Đồ Án (Live PPTX + Sync) — Nhóm C4</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header>
+    <div class="header-row">
+      <div class="title-block">
+        <span class="pill-live" id="modePill">👤 TỰ LUYỆN (LOCAL / COOKIE)</span>
+        <div>
+          <div style="font-size:14.5px;font-weight:800;">Phòng Luyện Đọc &amp; Giám Sát Bảo Vệ Đồ Án — The Spike Cross Remastered</div>
+          <div style="font-size:11px;color:#94A3B8;">Phím tắt: [← / →] Chuyển slide · [Space] Chạy/Dừng giờ · [Nhấp đúp lời đọc hoặc nút ✏️] Sửa trực tiếp đồng bộ</div>
+        </div>
+      </div>
+
+      <div class="collab-bar">
+        <label class="co-toggle-label" title="Khi tích vào: mọi thao tác chuyển slide và bấm giờ sẽ đồng bộ lên Vercel để người xem cùng theo dõi & giám sát trực tiếp. Khi tắt: chỉ lưu trên máy bạn (Local/Cookie).">
+          <input type="checkbox" id="coModeToggle">
+          <span>📡 Chế độ thuyết trình cùng nhau</span>
+        </label>
+
+        <label style="display:inline-flex;align-items:center;gap:5px;color:#CBD5E1;">
+          <span>Tên:</span>
+          <input type="text" id="actorNameInput" class="name-input" placeholder="Thành / Vũ / Đông" maxlength="24">
+        </label>
+
+        <select id="deckFilterSelect" class="select-ctrl" title="Chọn phạm vi slide hiển thị từ file slides.pptx">
+          <option value="main">Bài chính (26 Slide)</option>
+          <option value="all">Toàn bộ PPTX (kèm Phụ lục)</option>
+        </select>
+
+        <span class="presence-badge" id="presenceBadge">🟢 Đang kết nối...</span>
+        <span class="live-activity" id="liveActivityText"></span>
+      </div>
+    </div>
+
+    <div class="header-row">
+      <div class="timers-bar">
+        <div class="timer-card">
+          <div>
+            <div class="timer-label">Toàn bài</div>
+            <span class="timer-val" id="totalTimer">00:00</span>
+            <span class="timer-target" id="totalTarget">/ 09:05 (Trần 10:00)</span>
+          </div>
+        </div>
+
+        <div class="timer-card">
+          <div>
+            <div class="timer-label">Slide hiện tại</div>
+            <span class="timer-val" id="slideTimer">0.0s</span>
+            <span class="timer-target" id="slideTarget">/ 18s</span>
+          </div>
+        </div>
+
+        <button class="btn btn-start" id="toggleRunBtn">▶ Bắt đầu (Space)</button>
+        <button class="btn btn-reset" id="resetSlideBtn" title="Đặt lại đồng hồ của riêng slide đang mở">↺ Reset Slide</button>
+        <button class="btn btn-reset" id="resetAllBtn">⟲ Reset Toàn bài</button>
+        <button class="btn btn-report" id="reportBtn">📊 Bảng So sánh Giờ</button>
+      </div>
+
+      <div class="font-ctrl">
+        <span>Cỡ chữ:</span>
+        <button class="btn btn-sm" id="fontDecBtn">A-</button>
+        <input type="range" id="fontSlider" min="16" max="38" value="23">
+        <button class="btn btn-sm" id="fontIncBtn">A+</button>
+        <label style="margin-left:6px;cursor:pointer;display:inline-flex;align-items:center;gap:4px;">
+          <input type="checkbox" id="cueToggle" checked> Gợi ý nhịp
+        </label>
+      </div>
+    </div>
+  </header>
+
+  <div class="main-grid">
+    <div class="center-col">
+      <div class="slide-box" id="slideViewport">
+        <div class="pptx-stage" id="pptxStage"></div>
+        <div class="deck-source-tag" id="deckSourceTag">📑 Đang tải slides.pptx...</div>
+        <div class="nav-float">
+          <button class="btn btn-sm" id="prevSlideBtn">← Trước</button>
+          <span id="slideCounter" style="font-size:12.5px;font-weight:800;padding:0 7px;font-family:Consolas,monospace;">01 / 26</span>
+          <button class="btn btn-sm" style="background:#C8102E;" id="nextSlideBtn">Chuyển Slide →</button>
+        </div>
+      </div>
+
+      <div class="script-panel" id="scriptPanel">
+        <div class="script-header">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">
+            <span id="slideBadge" style="background:#C8102E;color:#fff;font-size:11.5px;font-weight:800;padding:3px 9px;border-radius:5px;white-space:nowrap;">SLIDE 01</span>
+            <span id="slideTitle" style="font-size:15px;font-weight:800;color:#E2E8F0;"></span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span style="font-size:12px;color:#94A3B8;font-family:Consolas,monospace;" id="slideMetaRight"></span>
+            <button class="btn btn-sm btn-edit" id="editToggleBtn" title="Sửa trực tiếp lời thuyết trình — tự động đồng bộ tới mọi người đang xem">✏️ Sửa lời đọc</button>
+          </div>
+        </div>
+
+        <div class="hook-strip" id="hookStrip">🧠 Neo học thuộc: ...</div>
+        <div class="slide-progress-wrap"><div class="slide-progress-bar" id="slideProg"></div></div>
+
+        <!-- Read View -->
+        <div class="script-text" id="scriptBody" title="Nhấp đúp để sửa trực tiếp đoạn text này"></div>
+
+        <!-- Inline Live Editor View -->
+        <div class="editor-box" id="editorBox">
+          <div class="conflict-banner" id="conflictBanner">
+            <span id="conflictText">⚡ Có người vừa cập nhật lời đọc của slide này.</span>
+            <button class="btn btn-sm btn-save" id="applyRemoteBtn">Tải bản mới</button>
+          </div>
+
+          <div class="editor-toolbar">
+            <div class="cue-btns">
+              <span style="font-size:11.5px;color:#94A3B8;align-self:center;">Chèn nhanh:</span>
+              <button type="button" class="btn btn-sm" data-cue="[Ngắt nhẹ]">+ [Ngắt nhẹ]</button>
+              <button type="button" class="btn btn-sm" data-cue="[Lấy hơi]">+ [Lấy hơi]</button>
+              <button type="button" class="btn btn-sm" data-cue="[Nhấn giọng]">+ [Nhấn giọng]</button>
+              <button type="button" class="btn btn-sm" data-cue="[Chỉ vào sơ đồ]">+ [Chỉ vào sơ đồ]</button>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="btn btn-sm btn-reset" id="restoreDefaultBtn" title="Khôi phục lời đọc mặc định của slide này">↺ Khôi phục gốc</button>
+              <button type="button" class="btn btn-sm btn-save" id="doneEditBtn">✓ Xong (Ctrl+Enter)</button>
+            </div>
+          </div>
+
+          <div class="editor-meta-row">
+            <input type="text" id="editHookInput" class="editor-input" placeholder="🧠 Từ khóa neo học thuộc...">
+            <div style="display:flex;align-items:center;gap:5px;">
+              <span style="font-size:12px;color:#94A3B8;white-space:nowrap;">Mục tiêu (s):</span>
+              <input type="number" id="editDurInput" class="editor-input" min="5" max="300" style="width:68px;">
+            </div>
+          </div>
+
+          <textarea id="editSpeechArea" class="editor-textarea" placeholder="Nhập lời thuyết trình cho slide này..."></textarea>
+        </div>
+
+        <div class="script-footer">
+          <span id="breathNote"></span>
+          <span class="sync-status" id="syncStatusText">☁️ Đồng bộ trực tuyến sẵn sàng</span>
+        </div>
+      </div>
+    </div>
+
+    <aside class="right-col">
+      <div class="right-hdr">
+        <span>TIẾN ĐỘ THỰC TẾ VS DỰ KIẾN</span>
+        <span style="font-size:11px;color:#94A3B8;font-family:Consolas,monospace;">Thực / Mục tiêu</span>
+      </div>
+      <div class="timing-list" id="timingList"></div>
+    </aside>
+  </div>
+
+  <!-- Timing Summary Modal -->
+  <div class="modal" id="summaryModal">
+    <div class="modal-card">
+      <div style="padding:13px 20px;border-bottom:1px solid #1E293B;display:flex;justify-content:space-between;align-items:center;">
+        <div style="font-size:16px;font-weight:800;">📊 Báo cáo Kết quả Luyện đọc &amp; Đối chiếu Thời lượng</div>
+        <button class="btn btn-sm" id="closeModalBtn">Đóng ✕</button>
+      </div>
+      <div class="modal-body" id="summaryBody"></div>
+    </div>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

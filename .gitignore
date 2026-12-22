@@ -1,0 +1,9 @@
+node_modules/
+.vercel/
+.env*
+public/deck.json
+public/pptx_media/
+.local-sync-store.json
+
+.vercel
+.env*
