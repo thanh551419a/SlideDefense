@@ -1,13 +1,23 @@
 import path from "node:path";
+import crypto from "node:crypto";
+import { createRequire } from "node:module";
 import { put, get } from "@vercel/blob";
 import { compilePptxBuffer } from "../lib/pptx-core.mjs";
 
-// Zero-Rate-Limit, Zero-CDN-Lag GitHub PPTX Sync:
-// 1. Queries Git Smart HTTP `info/refs?service=git-upload-pack` (no 60/hr API rate limit, 0s cache delay!)
-//    to read the exact latest commit SHA of `workspace-root` (or `main`).
-// 2. Downloads `raw.githubusercontent.com/<owner>/<repo>/<commitSha>/<path>` (fetching by immutable SHA
-//    bypasses Fastly's 300s branch cache so `git push` by any collaborator updates the web immediately!).
-// 3. Compiles all slides + caches JSON & extracted media in Vercel Blob (`spike-rehearsal-store`).
+const require = createRequire(import.meta.url);
+let STATIC_MEDIA_SET = new Set();
+try {
+  const list = require("../lib/static-media-manifest.json");
+  if (Array.isArray(list)) STATIC_MEDIA_SET = new Set(list);
+} catch {
+  // empty fallback
+}
+
+// Fast (<1.5s) Live GitHub PPTX Sync:
+// 1. Queries Git Smart HTTP `info/refs?service=git-upload-pack` (3s cache, zero rate limit, zero CDN lag).
+// 2. Downloads `raw.githubusercontent.com/<owner>/<repo>/<commitSha>/slides.pptx`.
+// 3. Reuses all unchanged static `/pptx_media/*` & previously uploaded Blob images (0 duplicate uploads!),
+//    uploading ONLY genuinely new images in parallel via `Promise.all`.
 
 const GITHUB_OWNER = process.env.PPTX_GITHUB_OWNER || "thanh551419a";
 const GITHUB_REPO = process.env.PPTX_GITHUB_REPO || "SlideDefense";
@@ -18,14 +28,37 @@ let lastRefCheckAt = 0;
 let cachedHead = null; // { branch, sha }
 const memDeckBySha = new Map();
 const memHashBySha = new Map();
+const inFlightBySha = new Map();
+let knownBlobMediaSet = null;
 
 function hasPrivateBlob() {
   return !!(process.env.BLOB_STORE_ID || process.env.BLOB_READ_WRITE_TOKEN);
 }
 
+async function loadKnownBlobMediaSet() {
+  if (knownBlobMediaSet) return knownBlobMediaSet;
+  knownBlobMediaSet = new Set();
+  if (!hasPrivateBlob()) return knownBlobMediaSet;
+  try {
+    const res = await get("pptx_git_cache/known_media.json", {
+      access: "private",
+      useCache: false
+    });
+    if (res && res.statusCode === 200 && res.stream) {
+      const arr = JSON.parse(await new Response(res.stream).text());
+      if (Array.isArray(arr)) {
+        for (const k of arr) knownBlobMediaSet.add(k);
+      }
+    }
+  } catch {
+    // first run
+  }
+  return knownBlobMediaSet;
+}
+
 async function resolveBranchCommitSha(force = false) {
   const now = Date.now();
-  if (!force && cachedHead && now - lastRefCheckAt < 12000) {
+  if (!force && cachedHead && now - lastRefCheckAt < 3000) {
     return cachedHead;
   }
   lastRefCheckAt = now;
@@ -38,7 +71,6 @@ async function resolveBranchCommitSha(force = false) {
   if (!res.ok) return cachedHead;
   const text = await res.text();
 
-  // Match `40-hex-sha refs/heads/<branch>`
   const escapedBranch = TARGET_BRANCH.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const re = new RegExp(`([0-9a-f]{40})\\s+refs\\/heads\\/${escapedBranch}(?:\\s|\\0|$)`, "m");
   const m = text.match(re);
@@ -69,6 +101,108 @@ async function readBlobDeckBySha(sha) {
   return null;
 }
 
+async function getOrCompileSha(head) {
+  if (memDeckBySha.has(head.sha)) return memDeckBySha.get(head.sha);
+  if (inFlightBySha.has(head.sha)) return await inFlightBySha.get(head.sha);
+
+  const job = (async () => {
+    const fromBlob = await readBlobDeckBySha(head.sha);
+    if (fromBlob) {
+      memDeckBySha.set(head.sha, fromBlob);
+      memHashBySha.set(head.sha, fromBlob.deckHash);
+      return fromBlob;
+    }
+
+    const encodedPath = GITHUB_PPTX_PATH.split("/").map(encodeURIComponent).join("/");
+    const rawUrl = `https://raw.githubusercontent.com/${GITHUB_OWNER}/${GITHUB_REPO}/${head.sha}/${encodedPath}`;
+    const rawRes = await fetch(rawUrl, { cache: "no-store" });
+    if (!rawRes.ok) return null;
+    const pptxBuf = Buffer.from(await rawRes.arrayBuffer());
+
+    const blobKnown = await loadKnownBlobMediaSet();
+    const pendingUploads = [];
+    let addedNewMedia = false;
+
+    const compiled = await compilePptxBuffer(
+      pptxBuf,
+      async (zipPath, buf, ext, imgHash) => {
+        const mediaKey = `${path.posix.basename(zipPath, ext)}_${imgHash}${ext}`;
+        // 1. Zero-upload fast path: image already deployed in static /pptx_media/
+        if (STATIC_MEDIA_SET.has(mediaKey)) {
+          return `/pptx_media/${mediaKey}`;
+        }
+        // 2. Zero-upload fast path: image already uploaded to Blob in an earlier push
+        if (blobKnown.has(mediaKey)) {
+          return `/api/pptx-media?key=${encodeURIComponent(mediaKey)}`;
+        }
+        // 3. Brand-new image added to PowerPoint -> upload in parallel batch
+        if (hasPrivateBlob()) {
+          const contentType =
+            ext === ".jpg" || ext === ".jpeg"
+              ? "image/jpeg"
+              : ext === ".svg"
+              ? "image/svg+xml"
+              : "image/png";
+          blobKnown.add(mediaKey);
+          addedNewMedia = true;
+          pendingUploads.push(
+            put(`pptx_git_media/${mediaKey}`, buf, {
+              access: "private",
+              addRandomSuffix: false,
+              allowOverwrite: true,
+              contentType
+            })
+          );
+        }
+        return `/api/pptx-media?key=${encodeURIComponent(mediaKey)}`;
+      },
+      {
+        pptxFileName: "slides.pptx",
+        source: `github:${head.branch}@${head.sha.slice(0, 7)}`,
+        gitCommitSha: head.sha
+      }
+    );
+
+    if (pendingUploads.length > 0) {
+      await Promise.all(pendingUploads);
+    }
+
+    memDeckBySha.set(head.sha, compiled);
+    memHashBySha.set(head.sha, compiled.deckHash);
+
+    if (hasPrivateBlob()) {
+      const writes = [
+        put(`pptx_git_cache/deck_${head.sha}.json`, JSON.stringify(compiled), {
+          access: "private",
+          addRandomSuffix: false,
+          allowOverwrite: true,
+          contentType: "application/json"
+        })
+      ];
+      if (addedNewMedia) {
+        writes.push(
+          put("pptx_git_cache/known_media.json", JSON.stringify([...blobKnown]), {
+            access: "private",
+            addRandomSuffix: false,
+            allowOverwrite: true,
+            contentType: "application/json"
+          })
+        );
+      }
+      await Promise.all(writes);
+    }
+
+    return compiled;
+  })();
+
+  inFlightBySha.set(head.sha, job);
+  try {
+    return await job;
+  } finally {
+    inFlightBySha.delete(head.sha);
+  }
+}
+
 export async function GET(request) {
   try {
     const url = new URL(request.url);
@@ -83,7 +217,6 @@ export async function GET(request) {
       );
     }
 
-    // Fast path if we already mapped this commit SHA's deckHash in memory
     if (currentHash && memHashBySha.get(head.sha) === currentHash) {
       return Response.json(
         {
@@ -97,77 +230,12 @@ export async function GET(request) {
       );
     }
 
-    let compiled = memDeckBySha.get(head.sha) || (await readBlobDeckBySha(head.sha));
-
+    const compiled = await getOrCompileSha(head);
     if (!compiled) {
-      const encodedPath = GITHUB_PPTX_PATH.split("/").map(encodeURIComponent).join("/");
-      const rawUrl = `https://raw.githubusercontent.com/${GITHUB_OWNER}/${GITHUB_REPO}/${head.sha}/${encodedPath}`;
-      const rawRes = await fetch(rawUrl, { cache: "no-store" });
-      if (!rawRes.ok) {
-        return Response.json(
-          { ok: true, source: "build-static", hasNewerDeck: false },
-          { headers: { "Cache-Control": "no-store" } }
-        );
-      }
-      const pptxBuf = Buffer.from(await rawRes.arrayBuffer());
-
-      // Check SHA-1 hash of downloaded pptx first before uploading media if identical to client's hash
-      const crypto = await import("node:crypto");
-      const quickHash = crypto.createHash("sha1").update(pptxBuf).digest("hex").slice(0, 12);
-      if (currentHash && quickHash === currentHash) {
-        memHashBySha.set(head.sha, quickHash);
-        return Response.json(
-          {
-            ok: true,
-            source: `github:${head.branch}@${head.sha.slice(0, 7)}`,
-            deckHash: quickHash,
-            gitCommitSha: head.sha,
-            hasNewerDeck: false
-          },
-          { headers: { "Cache-Control": "no-store" } }
-        );
-      }
-
-      compiled = await compilePptxBuffer(
-        pptxBuf,
-        async (zipPath, buf, ext, imgHash) => {
-          const mediaKey = `${path.posix.basename(zipPath, ext)}_${imgHash}${ext}`;
-          if (hasPrivateBlob()) {
-            const contentType =
-              ext === ".jpg" || ext === ".jpeg"
-                ? "image/jpeg"
-                : ext === ".svg"
-                ? "image/svg+xml"
-                : "image/png";
-            await put(`pptx_git_media/${mediaKey}`, buf, {
-              access: "private",
-              addRandomSuffix: false,
-              allowOverwrite: true,
-              contentType
-            });
-          }
-          return `/api/pptx-media?key=${encodeURIComponent(mediaKey)}`;
-        },
-        {
-          pptxFileName: "slides.pptx",
-          source: `github:${head.branch}@${head.sha.slice(0, 7)}`,
-          gitCommitSha: head.sha
-        }
+      return Response.json(
+        { ok: true, source: "build-static", hasNewerDeck: false },
+        { headers: { "Cache-Control": "no-store" } }
       );
-
-      memDeckBySha.set(head.sha, compiled);
-      memHashBySha.set(head.sha, compiled.deckHash);
-      if (hasPrivateBlob()) {
-        await put(`pptx_git_cache/deck_${head.sha}.json`, JSON.stringify(compiled), {
-          access: "private",
-          addRandomSuffix: false,
-          allowOverwrite: true,
-          contentType: "application/json"
-        });
-      }
-    } else {
-      memDeckBySha.set(head.sha, compiled);
-      memHashBySha.set(head.sha, compiled.deckHash);
     }
 
     if (currentHash && compiled.deckHash === currentHash) {

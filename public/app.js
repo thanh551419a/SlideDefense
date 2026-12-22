@@ -1065,11 +1065,11 @@ async function init() {
   applyDeckObject(initialDeck, false);
 
   await pollServerSync(true);
-  checkGitPptxUpdate(false);
+  await checkGitPptxUpdate(false);
   setInterval(() => pollServerSync(false), 900);
   setInterval(() => {
     if (!document.hidden) checkGitPptxUpdate(false);
-  }, 30000);
+  }, 8000);
   requestAnimationFrame(animationTick);
 }
 

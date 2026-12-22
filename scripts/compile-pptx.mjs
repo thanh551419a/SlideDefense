@@ -9,6 +9,7 @@ const PPTX_PATH = path.join(ROOT, "slides.pptx");
 const PUBLIC_DIR = path.join(ROOT, "public");
 const MEDIA_OUT_DIR = path.join(PUBLIC_DIR, "pptx_media");
 const DECK_OUT_PATH = path.join(PUBLIC_DIR, "deck.json");
+const MANIFEST_OUT_PATH = path.join(ROOT, "lib", "static-media-manifest.json");
 
 async function main() {
   if (!fs.existsSync(PPTX_PATH)) {
@@ -20,17 +21,21 @@ async function main() {
   }
 
   const pptxBuf = fs.readFileSync(PPTX_PATH);
+  const mediaNames = [];
+
   const deck = await compilePptxBuffer(
     pptxBuf,
     async (zipPath, buf, ext, imgHash) => {
       const outName = `${path.posix.basename(zipPath, ext)}_${imgHash}${ext}`;
       fs.writeFileSync(path.join(MEDIA_OUT_DIR, outName), buf);
+      mediaNames.push(outName);
       return `/pptx_media/${outName}`;
     },
     { pptxFileName: "slides.pptx", source: "build" }
   );
 
   fs.writeFileSync(DECK_OUT_PATH, JSON.stringify(deck));
+  fs.writeFileSync(MANIFEST_OUT_PATH, JSON.stringify(mediaNames));
   console.log(
     `[compile-pptx] Compiled ${deck.totalSlides} slides (${deck.mainSlidesCount} main + ${
       deck.totalSlides - deck.mainSlidesCount
